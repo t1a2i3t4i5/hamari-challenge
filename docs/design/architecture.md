@@ -10,11 +10,11 @@
 [Browser] ──> Cloudflare Workers（1 つの Worker）
                 ├─ Static Assets          … web/ の HTML/CSS/JS を配信
                 └─ /api/* (Hono)
-                     ├─ D1 (SQLite)            … ユーザー・自己ベスト
+                     ├─ D1 (SQLite)            … ユーザー・自己ベスト・生ログ・統計
                      ├─ Rate Limiting binding  … 回転の頻度制限
                      ├─ Turnstile 検証          … ユーザー作成時のボット判定
                      ├─ Cache API              … ランキング上位のキャッシュ（120 秒）
-                     └─ Cron Trigger           … 古い user_creations の削除
+                     └─ Cron Trigger（1 時間ごと） … 統計の集計、古い user_creations の削除
 ```
 
 - `wrangler` の `assets` で `web/` を配信し、`run_worker_first: ["/api/*"]` で API だけ Worker のコードを通す。静的ファイルの配信は Workers のリクエスト数に数えない
@@ -46,10 +46,12 @@ hamari-challenge/
 │  ├─ _headers           ← CSP などのレスポンスヘッダー（HTML は Worker のコードを通らないため）
 │  ├─ index.html
 │  ├─ ranking.html
+│  ├─ stats.html
 │  └─ app.js
 ├─ src/                  ← Worker
 │  ├─ index.ts           ← Hono ルーティング、Cron のハンドラ
 │  ├─ lottery.ts         ← 抽選
+│  ├─ stats.ts           ← 統計の集計（Cron）と区間の計算
 │  ├─ auth.ts
 │  ├─ db.ts
 │  └─ denominators.ts    ← 分母の一覧（API の許可リストと画面のタブで共有）

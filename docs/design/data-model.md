@@ -10,6 +10,8 @@ CREATE TABLE users (
   id            INTEGER PRIMARY KEY,       -- 内部用で、API には出さない（rowid なので追加のインデックスなし）
   token_hash    TEXT NOT NULL UNIQUE,      -- SHA-256(デコードしたトークンの 32 バイト) の hex。トークン本体は保存しない
   code          TEXT NOT NULL UNIQUE,      -- 表示用 ID（6 文字）。例: K7Q2PX
+  total_spins   INTEGER NOT NULL DEFAULT 0, -- 累計回転数（貢献の表示用）
+  total_plays   INTEGER NOT NULL DEFAULT 0, -- 累計回数（「回す」を押した回数）
   created_at    INTEGER NOT NULL           -- unix ms
 );
 
@@ -31,9 +33,45 @@ CREATE TABLE best_records (
 );
 -- code を含めたカバリングインデックス。ランキング取得で本体のテーブルを引かない
 CREATE INDEX idx_best_rank ON best_records (denominator, hamari DESC, achieved_at ASC, code);
+
+-- 生ログ（1 回の「回す」ごとに 1 行。誰が回したかは残さない）
+CREATE TABLE spin_logs (
+  id            INTEGER PRIMARY KEY,       -- rowid。集計はこの範囲で読む
+  denominator   INTEGER NOT NULL,
+  hamari        INTEGER NOT NULL,
+  created_at    INTEGER NOT NULL           -- unix ms
+);
+-- インデックスは張らない（書き込みを 1 行に抑える）
+
+-- 統計: 分母 × 区間ごとの件数（1 時間ごとに足し込む）
+CREATE TABLE stats_histogram (
+  denominator   INTEGER NOT NULL,
+  bin           INTEGER NOT NULL,          -- 区間の番号（stats.md の「区間の切り方」）
+  count         INTEGER NOT NULL,
+  PRIMARY KEY (denominator, bin)
+) WITHOUT ROWID;
+
+-- 統計: 分母 × 日（日本時間）ごとの回数・回転数・最大ハマり
+CREATE TABLE stats_daily (
+  denominator   INTEGER NOT NULL,
+  day           TEXT NOT NULL,             -- 'YYYY-MM-DD'（日本時間）
+  plays         INTEGER NOT NULL,
+  spins         INTEGER NOT NULL,
+  max_hamari    INTEGER NOT NULL,
+  PRIMARY KEY (denominator, day)
+) WITHOUT ROWID;
+
+-- 集計の進み具合
+CREATE TABLE stats_meta (
+  key           TEXT PRIMARY KEY,          -- 'last_log_id'
+  value         INTEGER NOT NULL
+) WITHOUT ROWID;
 ```
 
-- v0.2 にあった `stats`（分母ごとの累計回転数）は v1 ではなくした。1 回転ごとに 1 行書き込むため、D1 の書き込みの大半を占めていた（[無料枠の見積もり](free-tier.md)）
+- 統計まわりのテーブルの使い方は [統計](stats.md)
+- `stats_histogram` / `stats_daily` / `stats_meta` は `WITHOUT ROWID` にして、主キーのほかにインデックスを持たない（足し込み 1 回の書き込みが 1 行で済む）
+
+- v0.3 で `stats`（分母ごとの累計回転数）をなくしたが、v0.5 で生ログ + 1 時間ごとの集計として復活させた（目的が「データを集めて分布を見せる」ことだとはっきりしたため）
 - v0.2 で `users` にあった `ip_hash` は `user_creations` に分けた。古い行ごと消せるようにするため
 - `users.id` は v0.3 まで UUID の `TEXT PRIMARY KEY` だったが、`INTEGER PRIMARY KEY` にした。主キーのインデックスが 1 つ減り、ユーザー作成の書き込みが 1 行減る
 
@@ -68,6 +106,22 @@ RETURNING code;
 - 行が返らなければ、そのトークンのユーザーは既にいる。`SELECT code FROM users WHERE token_hash = ?1` で既存の `code` を返す
 - `code` の `UNIQUE` 違反はエラーになるので、`code` を作り直して再試行する
 - 行が返ったときだけ `user_creations` に挿入する（作成数を水増ししない）。2 つの挿入はトランザクションにしない。`user_creations` の挿入に失敗しても、作成数が 1 少なく数えられるだけで害はない
+
+### 抽選結果の記録（1 回の「回す」ごと）
+
+次の 3 つを `db.batch()` で 1 往復・1 トランザクションにまとめる。
+
+```sql
+INSERT INTO spin_logs (denominator, hamari, created_at) VALUES (?1, ?2, ?3);
+
+UPDATE users SET total_spins = total_spins + ?2, total_plays = total_plays + 1
+WHERE id = ?4
+RETURNING total_spins, total_plays;
+
+-- 自己ベスト更新（下の節）
+```
+
+- `total_spins` / `total_plays` にはインデックスがないので、`users` の更新は 1 行の書き込みで済む
 
 ### 自己ベスト更新（1 クエリ）
 

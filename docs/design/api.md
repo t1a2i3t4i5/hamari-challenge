@@ -17,6 +17,7 @@
 | `POST /api/spin` | 必須 | 抽選 |
 | `GET /api/ranking` | 任意 | ランキング |
 | `GET /api/me` | 必須 | 自分の情報（ページを開いたときに呼ぶ） |
+| `GET /api/stats` | 不要 | 統計（第 2 段階） |
 
 ### トークンの検証
 
@@ -75,7 +76,8 @@
   "probability": 0.0713,
   "isNewBest": true,
   "best": 842,
-  "rank": 12
+  "rank": 12,
+  "you": { "totalSpins": 12345, "totalPlays": 210 }
 }
 ```
 レスポンス `200`（更新しなかったとき）
@@ -84,10 +86,12 @@
   "denominator": 319,
   "hamari": 120,
   "probability": 0.688,
-  "isNewBest": false
+  "isNewBest": false,
+  "you": { "totalSpins": 12465, "totalPlays": 211 }
 }
 ```
 - `best` と `rank` は更新したときだけ返す。更新しなかったときは、クライアントが `GET /api/me` や前回の結果で持っている値を表示し続ける（読み取りを増やさないため）
+- `you` は自分の累計回転数・回数（貢献の表示用）。`users` の更新の `RETURNING` で得るので、追加の読み取りはない
 
 処理（D1 を使わないチェックを先に置く）
 1. リクエストを検証。分母が許可リストになければ `400`、トークンの形式が不正なら `400`
@@ -95,7 +99,7 @@
 3. トークン認証。ヘッダーがなければ `401 UNAUTHORIZED`、ユーザーがいなければ `401 INVALID_TOKEN`
 4. user_id の頻度制限。超過したら `429`（[認証・不正対策](security.md#頻度制限)）
 5. 抽選（[抽選ロジック](lottery.md)）。上限で打ち切った場合は `5xx` を返し、記録しない
-6. 自己ベスト更新（[データモデル](data-model.md#自己ベスト更新1-クエリ)）。失敗したら `5xx`（結果は記録されない）
+6. 生ログの追加・累計の加算・自己ベスト更新を `db.batch()` で 1 トランザクションにまとめて実行（[データモデル](data-model.md#抽選結果の記録1-回の回すごと)）。失敗したら `5xx`（結果はどこにも記録されない）
 7. 更新したら（`meta.changes === 1`）、キャッシュ済みの上位 100 件から順位を出して返す（[データモデル](data-model.md#自分の順位)）
 
 ## `GET /api/ranking?d=319` — ランキング
@@ -135,6 +139,8 @@
 ```json
 {
   "code": "M4XW9R",
+  "totalSpins": 12345,
+  "totalPlays": 210,
   "bests": {
     "2":   { "hamari": 9,   "rank": null },
     "319": { "hamari": 842, "rank": 12 }
@@ -143,3 +149,27 @@
 ```
 - 記録のない分母はキーごと省く
 - `rank` は分母ごとに、キャッシュ済みの上位 100 件と比べて出す（[データモデル](data-model.md#自分の順位)）。キャッシュが効いていれば D1 の読み取りは自己ベストの行だけ
+
+## `GET /api/stats?d=319` — 統計（第 2 段階）
+
+統計ページ用。中身と集計の仕組みは [統計](stats.md)。
+
+レスポンス `200`
+```json
+{
+  "denominator": 319,
+  "updatedAt": 1764300000000,
+  "binWidth": 32,
+  "binMax": 100,
+  "histogram": [ { "bin": 0, "count": 5210 }, { "bin": 1, "count": 4706 } ],
+  "totals": { "plays": 52000, "spins": 16600000 },
+  "daily": [ { "day": "2026-12-05", "plays": 1800, "spins": 574000, "maxHamari": 2890 } ],
+  "records": { "allTimeMax": 4120, "todayMax": 2890 },
+  "players": 3021
+}
+```
+- `updatedAt` は最後に集計した時刻。数字は最大 1 時間遅れる
+- `histogram` は件数が 0 の区間を省く。理論値はクライアントが `binWidth` / `binMax` と `totals.plays` から計算する
+- `records.allTimeMax` はランキング上位のキャッシュの 1 位、`players` は `users` の最大 id（延べ人数）
+- 認証は不要。レスポンス全体を Cache API で 10 分キャッシュする（集計は 1 時間ごとなので、それより短ければよい）
+- `daily` は直近 90 日まで
