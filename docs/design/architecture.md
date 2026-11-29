@@ -13,7 +13,7 @@
                      ├─ D1 (SQLite)            … ユーザー・自己ベスト
                      ├─ Rate Limiting binding  … 回転の頻度制限
                      ├─ Turnstile 検証          … ユーザー作成時のボット判定
-                     ├─ Cache API              … ランキング上位のキャッシュ
+                     ├─ Cache API              … ランキング上位のキャッシュ（120 秒）
                      └─ Cron Trigger           … 古い user_creations の削除
 ```
 
@@ -43,6 +43,7 @@ hamari-challenge/
 │  ├─ design.md          ← 設計書の入口（目次・決定事項・未決事項）
 │  └─ design/            ← テーマごとの詳細
 ├─ web/                  ← Static Assets（静的ファイル）
+│  ├─ _headers           ← CSP などのレスポンスヘッダー（HTML は Worker のコードを通らないため）
 │  ├─ index.html
 │  ├─ ranking.html
 │  └─ app.js

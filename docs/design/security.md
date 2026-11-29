@@ -5,7 +5,8 @@
 ## 認証・トークン
 
 - トークンはクライアントが 32 バイトの乱数で作り、base64url にして `localStorage` に保存する（[ユーザー動線](user-flow.md#ブラウザに保存するもの)）
-- サーバは `SHA-256(token)` だけを保存する。トークンは 256 ビットの乱数なので、塩なしのハッシュで十分
+- サーバはデコードした 32 バイトの `SHA-256` だけを保存する（[API](api.md#トークンの検証)）。トークンは 256 ビットの乱数なので、塩なしのハッシュで十分
+- クライアントが作るトークンの乱数の質は、サーバでは確かめられない。手を加えたクライアントで弱いトークンを使っても困るのは本人だけなので、許容する
 - 失効扱いにしてよいのは `401 INVALID_TOKEN` のときだけ。その場合も消さずに退避する
 - ブラウザのデータを消す、または Safari の ITP で消されると復元できない（v1 は仕様として割り切り、画面に明記する）
 
@@ -33,6 +34,24 @@ Rate Limiting binding を使う（期間は 10 秒か 60 秒しか選べない�
 
 と差がつく。v1 は 1 秒 1 回（1 日 86,400 回）から 1 分 20 回に絞るところまでとし、ランキングがスクリプトで埋まるようなら、日単位の上限（D1）や回転ごとの Turnstile を検討する（未決事項）。
 
+### スクリプトでサービス全体が止まるリスク（受け入れている弱点）
+
+日単位の上限がないので、ランキングの公平性だけでなく、**サービス全体が止まる**おそれがある。
+
+- 人のペースで回し続けるスクリプトは、1 アカウントで 1 日 28,800 リクエストを送る。**4 本で約 11.5 万件になり、Workers Free の 1 日 10 万件を超える**
+- IP の制限が 60 秒 60 回なので、1 つの IP で 3 アカウントを並行して回せる。IP 2 つあれば足りる
+- `429` で弾いたリクエストも、Worker が起動した時点で 1 件と数える。Rate Limiting binding で弾いても上限は減っていく
+- 上限に達すると、UTC 0 時（日本時間 9 時）のリセットまで、静的ファイル以外がすべてエラーになる。悪意がなくても、放置して自動で回すスクリプトを何人かが動かすだけで起こり得る
+
+v1 の対応:
+- `*.workers.dev` のまま始め、この弱点は受け入れる
+- Cloudflare の通知で、Workers のリクエスト数と D1 の使用量のアラートを設定する（設定できる項目は要確認）。上限に近づいたことに気づけるようにする
+- クライアントは API を自動で再試行しない（[ユーザー動線](user-flow.md#例外時)）
+
+実際に起きたら:
+- 独自ドメインにして、WAF の Rate Limiting ルール（Free プランでも 1 本使える）で `/api/*` を IP ごとに絞る。WAF で弾いたリクエストは Worker を起動しないので、上限を減らさない
+- または Workers Paid（月 $5〜）に上げる
+
 ## 不正対策
 
 | 脅威 | 対策 |
@@ -43,19 +62,19 @@ Rate Limiting binding を使う（期間は 10 秒か 60 秒しか選べない�
 | 別サイトで取った Turnstile トークンの使い回し | siteverify で `hostname` と `action` を確認する |
 | トークン漏えい | ハッシュ保存。HTTPS のみ |
 | XSS によるトークン窃取 | CSP を設定する。API から来た文字列は `textContent` で表示し、`innerHTML` は使わない |
-| IP アドレスの保存 | HMAC で保存し、1 時間で消す（[データモデル](data-model.md#ip-の扱い)） |
+| IP アドレスの保存 | HMAC で保存し、最長約 2 時間で消す（[データモデル](data-model.md#ip-の扱い)） |
+| クリックジャッキング（別サイトの iframe に埋め込んで「回す」を押させる） | CSP の `frame-ancestors 'none'` |
+| Workers のリクエスト上限を使い切られる | [受け入れている弱点](#スクリプトでサービス全体が止まるリスク受け入れている弱点)。アラートで気づく |
 
 注意: 匿名方式なので、複数端末や複数 IP を使った試行の水増しは完全には防げない。「人の手のペースに寄せる」までが目標。
 
 ### CSP
 
+HTML は Static Assets がそのまま返し、Worker のコード（Hono のミドルウェア）を通らない（[構成](architecture.md)）。そのため CSP は **`web/_headers` ファイルで付ける**（Workers Static Assets は `_headers` に対応している）。
+
 ```
-default-src 'self';
-script-src 'self' https://challenges.cloudflare.com;
-frame-src https://challenges.cloudflare.com;
-connect-src 'self';
-style-src 'self';
-img-src 'self' data:;
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'
 ```
 
 - トークンは `Authorization` ヘッダーで送るので CSRF の心配はない。そのぶん XSS への備えが大事になる
