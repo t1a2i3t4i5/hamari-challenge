@@ -13,7 +13,7 @@
                      ├─ D1 (SQLite)            … ユーザー・自己ベスト・生ログ・統計
                      ├─ Rate Limiting binding  … 回転の頻度制限
                      ├─ Turnstile 検証          … ユーザー作成時のボット判定
-                     ├─ Cache API              … ランキング上位のキャッシュ（120 秒）
+                     ├─ Cache API              … ランキング上位（120 秒）・統計（10 分）のキャッシュ
                      └─ Cron Trigger（1 時間ごと） … 統計の集計、古い user_creations の削除
 ```
 
@@ -29,7 +29,8 @@
 
 | 項目 | 採用 | 理由 |
 |------|------|------|
-| フロント | 素の HTML/CSS/JS（後で必要なら Vite） | 画面が 2 つだけで、フレームワーク不要 |
+| フロント | 素の HTML/CSS/JS（後で必要なら Vite） | 画面が 3 つ（プレイ・ランキング・統計）だけで、フレームワーク不要 |
+| グラフ | SVG を手で描く（ライブラリなし） | 外部スクリプトを読まないので CSP（`script-src 'self'` と Turnstile のみ）を変えずに済む |
 | API | Workers + Hono | ルーティングとミドルウェアが軽い |
 | 配信 | Workers Static Assets | API と同じオリジンにできる |
 | DB | D1 | 無料枠あり、SQL が使える |

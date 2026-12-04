@@ -39,7 +39,7 @@ CREATE TABLE spin_logs (
   id            INTEGER PRIMARY KEY,       -- rowid。集計はこの範囲で読む
   denominator   INTEGER NOT NULL,
   hamari        INTEGER NOT NULL,
-  created_at    INTEGER NOT NULL           -- unix ms
+  played_at     INTEGER NOT NULL           -- unix 秒を時単位に切り捨て（stats.md の「生ログ」）
 );
 -- インデックスは張らない（書き込みを 1 行に抑える）
 
@@ -61,15 +61,24 @@ CREATE TABLE stats_daily (
   PRIMARY KEY (denominator, day)
 ) WITHOUT ROWID;
 
--- 集計の進み具合
+-- 統計: 分母ごとの全期間の回数・回転数
+CREATE TABLE stats_totals (
+  denominator   INTEGER PRIMARY KEY,
+  plays         INTEGER NOT NULL,
+  spins         INTEGER NOT NULL
+);
+
+-- 集計の進み具合（マイグレーションで 2 行とも 0 で入れておく）
 CREATE TABLE stats_meta (
-  key           TEXT PRIMARY KEY,          -- 'last_log_id'
+  key           TEXT PRIMARY KEY,          -- 'last_log_id' / 'last_log_at'
   value         INTEGER NOT NULL
 ) WITHOUT ROWID;
+INSERT INTO stats_meta (key, value) VALUES ('last_log_id', 0), ('last_log_at', 0);
 ```
 
 - 統計まわりのテーブルの使い方は [統計](stats.md)
-- `stats_histogram` / `stats_daily` / `stats_meta` は `WITHOUT ROWID` にして、主キーのほかにインデックスを持たない（足し込み 1 回の書き込みが 1 行で済む）
+- `stats_histogram` / `stats_daily` / `stats_meta` は `WITHOUT ROWID` にして、主キーのほかにインデックスを持たない（足し込み 1 回の書き込みが 1 行で済む）。`stats_totals` は `INTEGER PRIMARY KEY`（rowid）なので同じく 1 行
+- **統計まわりのテーブルも第 1 段階のマイグレーションで作っておく**（第 2 段階でスキーマを変えずに済む）
 
 - v0.3 で `stats`（分母ごとの累計回転数）をなくしたが、v0.5 で生ログ + 1 時間ごとの集計として復活させた（目的が「データを集めて分布を見せる」ことだとはっきりしたため）
 - v0.2 で `users` にあった `ip_hash` は `user_creations` に分けた。古い行ごと消せるようにするため
@@ -112,16 +121,20 @@ RETURNING code;
 次の 3 つを `db.batch()` で 1 往復・1 トランザクションにまとめる。
 
 ```sql
-INSERT INTO spin_logs (denominator, hamari, created_at) VALUES (?1, ?2, ?3);
+-- ?3 = unix 秒を 3600 で切り捨てた値
+INSERT INTO spin_logs (denominator, hamari, played_at) VALUES (?1, ?2, ?3);
 
-UPDATE users SET total_spins = total_spins + ?2, total_plays = total_plays + 1
-WHERE id = ?4
+-- ?1 = 回転数、?2 = user_id（D1 では文ごとに bind() するので番号は文ごと）
+UPDATE users SET total_spins = total_spins + ?1, total_plays = total_plays + 1
+WHERE id = ?2
 RETURNING total_spins, total_plays;
 
 -- 自己ベスト更新（下の節）
 ```
 
 - `total_spins` / `total_plays` にはインデックスがないので、`users` の更新は 1 行の書き込みで済む
+- 3 文のどれかが失敗すれば、生ログ・累計・自己ベストはまとめて取り消されるので食い違わない
+- この `UPDATE` は D1 の書き込みの半分を占める。引き換えに正確な貢献の表示が得られ、日単位の上限も書き込みを増やさずに足せる（[認証・不正対策](security.md#頻度制限)）
 
 ### 自己ベスト更新（1 クエリ）
 

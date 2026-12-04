@@ -34,7 +34,8 @@
 | `401` | `UNAUTHORIZED` | `Authorization` ヘッダーがない |
 | `403` | `TURNSTILE_FAILED` | Turnstile の検証に失敗 |
 | `429` | `RATE_LIMITED` | 頻度制限・作成数制限 |
-| `5xx` | `INTERNAL` | サーバ側の障害（D1 の無料枠超過を含む） |
+| `503` | `QUOTA_EXCEEDED` | D1 の無料枠（書き込み）を使い切った。日本時間 9 時に再開（エラーを見分けられる場合だけ。要確認） |
+| `5xx` | `INTERNAL` | サーバ側の障害（見分けられない場合は D1 の無料枠超過もここに入る） |
 
 ## `POST /api/users` — ユーザー作成
 
@@ -158,7 +159,7 @@
 ```json
 {
   "denominator": 319,
-  "updatedAt": 1764300000000,
+  "dataThrough": 1764396000,
   "binWidth": 32,
   "binMax": 100,
   "histogram": [ { "bin": 0, "count": 5210 }, { "bin": 1, "count": 4706 } ],
@@ -168,7 +169,8 @@
   "players": 3021
 }
 ```
-- `updatedAt` は最後に集計した時刻。数字は最大 1 時間遅れる
+- `dataThrough` は集計済みの最後の生ログの `played_at`（unix 秒、時単位）。「15 時台までのデータ」と表示する。最後に集計した時刻ではないので、第 2 段階を入れた直後の追いつき中でも正しく読める
+- `totals` は `stats_totals`（全期間）。`daily` だけを足し合わせると読む行数が日数ぶん増え続けるので使わない
 - `histogram` は件数が 0 の区間を省く。理論値はクライアントが `binWidth` / `binMax` と `totals.plays` から計算する
 - `records.allTimeMax` はランキング上位のキャッシュの 1 位、`players` は `users` の最大 id（延べ人数）
 - 認証は不要。レスポンス全体を Cache API で 10 分キャッシュする（集計は 1 時間ごとなので、それより短ければよい）
